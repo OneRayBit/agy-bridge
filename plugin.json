@@ -1,0 +1,25 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-bridge",
+  "displayName": "AGY Bridge",
+  "version": "0.2.1",
+  "description": "Create a text session in a registered Antigravity project on macOS, continue by session ID, and check its sidebar entry.",
+  "author": {
+    "name": "AGY Bridge Contributors"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "List my registered local projects without sending a message.",
+    "Check whether a session belongs to the project I specify. Ask me for its ID first.",
+    "核对指定项目下的会话归属，先不要发送消息。"
+  ],
+  "homepage": "https://github.com/raywang5800/agy-bridge#readme",
+  "repository": "https://github.com/raywang5800/agy-bridge",
+  "keywords": [
+    "macos",
+    "cli",
+    "sessions",
+    "projects",
+    "acp"
+  ]
+}

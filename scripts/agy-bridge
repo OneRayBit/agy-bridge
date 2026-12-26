@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Connect a local CLI to a registered Antigravity desktop project on macOS."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from functools import partial
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import desktop
+import transport as agy
+
+os.umask(0o077)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--version", action="version", version="agy-bridge 0.2.1")
+parser.add_argument("--desktop", metavar="PROJECT_UUID", type=uuid.UUID)
+parser.add_argument("--cwd", type=Path, help="Absolute registered project folder")
+commands = parser.add_subparsers(dest="op", required=True)
+commands.add_parser("native-cli", help="Print the detected native AGY executable")
+commands.add_parser("projects", help="Find local single-folder project IDs")
+commands.add_parser("list", help="List sessions in this project")
+create = commands.add_parser("create", help="Create a session with the first task (one model turn)")
+create.add_argument("--title", required=True)
+create.add_argument("--model", help="Exact ACP model selector, e.g. gemini-4-neon")
+create.add_argument("--thought-level", help="Exact ACP thinking level, e.g. high")
+send = commands.add_parser("send", help="Send plain text once (one model turn)")
+for cmd in (create, send):
+    source = cmd.add_mutually_exclusive_group(required=True)
+    source.add_argument("--message", help="Plain text task")
+    source.add_argument("--message-stdin", action="store_true", help="Read the task from stdin")
+read = commands.add_parser("read", help="Replay text from an idle session")
+wait = commands.add_parser("wait", help="Wait for a local receipt without resending")
+wait.add_argument("--timeout", type=float, default=90)
+refresh = commands.add_parser("refresh", help="Request desktop loading without a prompt")
+for cmd in (create, send, wait):
+    cmd.add_argument("--request-id", required=True)
+for cmd in (send, read, refresh):
+    cmd.add_argument("--session", required=True, type=lambda x: str(uuid.UUID(x)))
+for cmd in (create, refresh):
+    cmd.add_argument("--verify-sidebar", action="store_true", help="Read-only macOS Accessibility check")
+a = parser.parse_args()
+
+
+def emit(obj, code=0):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    raise SystemExit(code)
+
+
+if a.op == "native-cli":
+    print(agy.native_cli())
+    raise SystemExit(0)
+if a.op == "projects" and not (a.desktop or a.cwd):
+    emit([item for f in sorted(agy.PROJECTS.glob("????????-*.json")) if (item := agy.registered(f))])
+if not a.desktop or not a.cwd or not a.cwd.is_absolute():
+    parser.error("use --desktop PROJECT_UUID --cwd ABSOLUTE_PATH before the command")
+project = str(a.desktop)
+cwd = str(a.cwd.resolve())
+registration = agy.PROJECTS / (project + ".json")
+info = agy.registered(registration) if registration.is_file() else None
+if not info or info["cwd"] != cwd:
+    parser.error("project UUID and single registered directory must match")
+if a.op == "projects":
+    emit(info)
+
+client = partial(agy.client, project, cwd)
+receipts = agy.STATE / "requests"
+receipts.mkdir(parents=True, exist_ok=True)
+if hasattr(a, "request_id"):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", a.request_id):
+        parser.error("invalid request ID")
+    path = receipts / (a.request_id + ".json")
+if a.op == "wait":
+    end = time.monotonic() + a.timeout
+    while True:
+        current = json.loads(path.read_text()) if path.exists() else {"state": "missing"}
+        if current.get("project_id", project) != project:
+            parser.error("receipt belongs to another project")
+        if current["state"] == "verified":
+            emit(current)
+        if time.monotonic() >= end:
+            emit(current, 1)
+        time.sleep(0.25)
+
+
+def save(state):
+    record["state"] = state
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+
+
+def check(sid, top=True):
+    row = agy.inspect(sid)
+    if (not row or row["project_id"] != project or row["app_data_dir"] != "antigravity"
+            or json.loads(row["workspace_uris"]) != [Path(cwd).as_uri()]):
+        raise SystemExit("Session, project or registered directory mismatch")
+    if (row["status"] != "CASCADE_RUN_STATUS_IDLE" or row["not_fully_idle"]
+            or row["has_waiting_steps"] or (top and row["non_top_level"])):
+        raise SystemExit("Session not idle or not top-level")
+    return row["step_count"]
+
+
+def load(rpc, sid, require_listing=True):
+    title = None
+    if require_listing:
+        listing = rpc("session/list", dict(cwd=cwd))["sessions"]
+        match = [s for s in listing if s["sessionId"] == sid and s["cwd"] == cwd]
+        if len(match) != 1:
+            raise SystemExit("Session missing from fresh ACP listing")
+        title = match[0].get("title")
+    events = []
+    reply = rpc("session/load", dict(sessionId=sid, cwd=cwd, mcpServers=[]), events)
+    if reply["sessionId"] != sid:
+        raise SystemExit("Returned session ID mismatch")
+    return title, events, reply.get("configOptions", [])
+
+
+def selected(options):
+    return {item["id"]: item["currentValue"] for item in options
+            if item["id"] in ("model", "thought_level", "mode")}
+
+
+def readback(sid):
+    steps = check(sid)
+    with client() as rpc:
+        title, events, options = load(rpc, sid)
+    return dict(session=sid, project=project, listed_title=title, steps=steps, messages=events, effective=selected(options))
+
+
+def reload_desktop(sid):
+    result = desktop.refresh(agy.STORE, sid, info["name"], a.verify_sidebar)
+    if result["http"] != 200 or (a.verify_sidebar and not result["sidebar"]["matched"]):
+        emit(dict(state="unconfirmed", desktop=result, action="Check the original session. Refresh only."), 1)
+    return result
+
+
+def usage(result):
+    # Only include token counters the provider actually supplied.
+    counters = result.get("usage") or result.get("_meta", {}).get("antigravity", {}).get("turnUsage")
+    return {k: v for k, v in (counters or {}).items()
+            if "token" in k.lower() and isinstance(v, int)} or None
+
+
+if a.op in ("create", "send") and a.message_stdin:
+    a.message = sys.stdin.read()
+lock = (receipts / ".lock").open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+if a.op == "list":
+    with client() as rpc:
+        items = rpc("session/list", dict(cwd=cwd))["sessions"]
+    emit([s for s in items if s["cwd"] == cwd and
+          (agy.inspect(s["sessionId"]) or {}).get("project_id") == project])
+if a.op == "read":
+    emit(readback(a.session))
+if a.op == "refresh":
+    check(a.session)
+    emit(reload_desktop(a.session))
+
+if not a.message.strip():
+    parser.error("empty message")
+text = a.message
+if a.op == "create" and (not a.title.strip() or not a.title.isprintable() or a.title.startswith("/")):
+    parser.error("single-line label required")
+params = [project, cwd, a.op, getattr(a, "session", None), text, getattr(a, "verify_sidebar", False)]
+if a.op == "create":
+    params.append(a.title)
+    if (a.model is None) != (a.thought_level is None):
+        parser.error("specify both --model and --thought-level")
+    requested = {} if a.model is None else dict(model=a.model, thought_level=a.thought_level)
+    if requested:
+        params.append(requested)
+digest = hashlib.sha256(json.dumps(params).encode()).hexdigest()
+if path.exists():
+    previous = json.loads(path.read_text())
+    if previous["digest"] != digest:
+        parser.error("request ID already in use")
+    if previous["state"] == "verified":
+        emit(previous)
+    raise SystemExit("Unconfirmed receipt. Check the original session. Do not resend.")
+
+record = dict(request_id=a.request_id, digest=digest, op=a.op, project_id=project, usage=[])
+if a.op == "create":
+    record["requested"] = requested
+    desktop.instance(agy.STORE)
+    save("creating")
+    sid = str(uuid.UUID(agy.create_empty(project, cwd)))
+    record["session"] = sid
+    save("created")
+    if check(sid, top=False) != 0:
+        raise SystemExit("Expected an empty project session. No business message sent.")
+else:
+    sid = a.session
+    check(sid)
+    record["session"] = sid
+
+with client(writable=sid) as rpc:
+    _, old, options = load(rpc, sid, require_listing=a.op == "send")
+    if a.op == "create" and old:
+        raise SystemExit("Unexpected history. No business message sent.")
+    if a.op == "create":
+        # AGY changes the offered thinking levels after selecting a model.
+        for key, value in requested.items():
+            choice = next((item for item in options if item["id"] == key), None)
+            if not choice or value not in {o["value"] for o in choice["options"]}:
+                record["available"] = selected(options)
+                save("unsupported")
+                raise SystemExit(f"Unsupported {key}={value} for this session. No business message sent.")
+            options = rpc("session/set_config_option", dict(sessionId=sid, configId=key, value=value))["configOptions"]
+        record["before_send"] = selected(options)
+        if not requested.items() <= record["before_send"].items():
+            save("unconfirmed")
+            raise SystemExit("Selection not confirmed. No business message sent.")
+    save("sending")
+    events = []
+    result = rpc("session/prompt", dict(sessionId=sid, prompt=[dict(type="text", text=text)]), events)
+    response = "".join(v for k, v in events if k == "agent_message_chunk")
+    record["usage"].append(usage(result))
+    record.update(reply=response, stop=result["stopReason"], prompt_turns=len(record["usage"]))
+    save("received")
+    if record["stop"] != "end_turn" or not response or any(k == "tool_call" for k, v in events):
+        raise SystemExit("Unexpected turn. Inspect the original session.")
+
+if a.op == "create":
+    # Loading a zero-step placeholder into the desktop can keep it hidden.
+    check(sid)
+    _, status = desktop.request(agy.STORE, "UpdateConversationAnnotations",
+                                dict(cascadeId=sid, annotations=dict(title=a.title), mergeAnnotations=True))
+    if status != 200:
+        raise SystemExit("Desktop rejected the title. Task already sent. Inspect this ID only.")
+    # The desktop acknowledges before the read-only index catches up.
+    deadline = time.monotonic() + 5
+    while agy.inspect(sid)["title"] != a.title:
+        if time.monotonic() >= deadline:
+            raise SystemExit("Desktop title not confirmed. Task already sent. Inspect this ID only.")
+        time.sleep(0.1)
+
+after = readback(sid)
+if a.op == "create" and after["listed_title"] != a.title:
+    raise SystemExit("Unexpected list title. Check the original session.")
+if after.pop("messages") != old + [["user_message_chunk", text], ["agent_message_chunk", response]]:
+    raise SystemExit("Transcript mismatch. Inspect the original session.")
+record["verified"] = after
+if a.op == "create" and not requested.items() <= after["effective"].items():
+    save("unconfirmed")
+    raise SystemExit("Fresh session settings differ. Task already sent. Inspect this ID only.")
+if a.op == "create":
+    save("refreshing")
+    record["desktop"] = reload_desktop(sid)
+save("verified")
+emit(record)

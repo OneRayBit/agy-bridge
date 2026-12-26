@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Install a private standalone copy. Never modify shell profiles or AGY settings."""
+import argparse
+import os
+import shutil
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
+parser.add_argument("--uninstall", action="store_true")
+a = parser.parse_args()
+prefix = a.prefix.expanduser().resolve()
+entry = prefix / "bin/agy-bridge"
+lib = prefix / "lib/agy-bridge"
+files = ("agy-bridge", "transport.py", "desktop.py", "sidebar.swift")
+marker = lib / ".agy-bridge-install"
+owned = (not lib.is_symlink() and marker.is_file() and marker.read_text() == "agy-bridge\n"
+         and entry.is_symlink() and os.readlink(entry) == str(lib / "agy-bridge"))
+if a.uninstall:
+    if not owned:
+        raise SystemExit("No matching standalone installation. Nothing removed.")
+    entry.unlink()
+    for name in (*files, marker.name):
+        (lib / name).unlink(missing_ok=True)
+    if not any(lib.iterdir()):
+        lib.rmdir()
+    print("CLI removed. Sessions and receipts are unchanged.")
+else:
+    if entry.is_symlink() or entry.exists() or lib.is_symlink() or lib.exists():
+        raise SystemExit("Destination already exists. Uninstall the old CLI first.")
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    lib.mkdir(parents=True)
+    for name in files:
+        shutil.copyfile(Path(__file__).resolve().with_name(name), lib / name)
+        (lib / name).chmod(0o755 if name == "agy-bridge" else 0o644)
+    marker.write_text("agy-bridge\n")
+    entry.symlink_to(lib / "agy-bridge")
+    print(entry)
