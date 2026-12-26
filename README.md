@@ -77,3 +77,9 @@ If the result is uncertain, check the original receipt and read the session befo
 ## Remove
 
 Run `"$AGY" plugin uninstall agy-bridge`. If you installed the standalone copy, run `./scripts/install-cli --prefix "$HOME/.local" --uninstall` from the source directory. Both operations leave session history and receipts in place.
+
+## Support and license
+
+[Report a problem on GitHub](https://github.com/raywang5800/agy-bridge/issues). Include the app and CLI versions, the command name and a sanitized error. Keep conversation history, receipts, IDs, credentials and personal paths private.
+
+Released under the [MIT License](LICENSE).

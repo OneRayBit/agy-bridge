@@ -104,3 +104,9 @@ pair wait --request-id "$send_id" --timeout 90
 "$AGY" plugin uninstall agy-bridge
 ./scripts/install-cli --prefix "$HOME/.local" --uninstall
 ```
+
+## 反馈与许可
+
+遇到问题可以到 [GitHub Issues](https://github.com/raywang5800/agy-bridge/issues) 反馈。请提供客户端和 CLI 版本、命令名及脱敏后的报错。请勿上传会话内容、回执、标识符、凭据或个人路径。
+
+本项目采用 [MIT 许可](LICENSE)。
