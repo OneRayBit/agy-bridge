@@ -2,9 +2,37 @@
 
 [简体中文](README.zh-CN.md)
 
-Start a text session from the terminal inside an existing Antigravity desktop project on macOS. Continue by the same session ID, read the conversation, or check that its link appears under the right project in the sidebar. Use the bundled skill or run the CLI directly.
+**Let one AI write the code and ask another to review it in Antigravity.** On macOS, Codex, Claude Code or a script with permission to run local commands can use AGY Bridge to start a review in a specific Antigravity project. Open the conversation on your desktop, add a constraint, then let your coding assistant follow up using the same session ID.
 
-An independent community plugin. It has no affiliation with Google, background service, startup hook or separate account.
+> Choose what you can share with Antigravity. The caller supplies the question and relevant snippets. The bridge does not forward your entire chat. Use one writer at a time.
+
+## Why this exists
+
+A review that starts in a terminal can be hard to find a week later. AGY Bridge checks the project before sending the first question and asks the desktop app to refresh its sidebar afterward. You can open the review under that project, and the caller can read the original exchange.
+
+| When | How to use it |
+| --- | --- |
+| Before implementation | Ask Antigravity which assumptions in a proposed design are most likely to fail. |
+| After a fix | Send the revised snippet to the same reviewer and ask it to check each earlier finding. |
+| When you need to step in | Add a business rule on the desktop. Once the reply finishes, have the coding assistant read the exchange before continuing. |
+
+## Is it safe to retry a timed-out order?
+
+```mermaid
+sequenceDiagram
+    participant C as Codex
+    participant A as Antigravity
+    actor U as Developer
+    C->>A: Start a review via Bridge in Orders. What can go wrong on retry?
+    A-->>C: A lost response after a successful order could lead to a duplicate
+    U->>A: Add on desktop that the server supports idempotency keys
+    A-->>U: Reuse the original key on every retry
+    C->>A: Read the exchange and send the patch for a check on key generation
+```
+
+Codex edits the code in this example. Antigravity reviews the supplied text. Pass the first question directly to `create` to skip a setup exchange.
+
+Independent community plugin with no affiliation with Google. Use the bundled skill or the CLI directly. No background service, startup hook or separate account is required.
 
 ## Before installing
 
@@ -15,7 +43,7 @@ An independent community plugin. It has no affiliation with Google, background s
 
 ## Install from a local copy
 
-In the directory containing `plugin.json`, inspect the scripts and confirm the native executable. If discovery fails, set `AGY_BRIDGE_CLI` to the absolute path of the native binary. Discovery skips shell wrappers.
+Download [AGY Bridge 0.2.1](https://github.com/RayMoonCue/agy-bridge/releases/tag/v0.2.1) and unzip the plugin archive. In the directory containing `plugin.json`, inspect the scripts and confirm the native executable. If discovery fails, set `AGY_BRIDGE_CLI` to the absolute path of the native binary. Discovery skips shell wrappers.
 
 ```sh
 bridge="$PWD/scripts/agy-bridge"
@@ -80,6 +108,6 @@ Run `"$AGY" plugin uninstall agy-bridge`. If you installed the standalone copy, 
 
 ## Support and license
 
-[Report a problem on GitHub](https://github.com/raywang5800/agy-bridge/issues). Include the app and CLI versions, the command name and a sanitized error. Keep conversation history, receipts, IDs, credentials and personal paths private.
+[Report a problem on GitHub](https://github.com/RayMoonCue/agy-bridge/issues). Include the app and CLI versions, the command name and a sanitized error. Keep conversation history, receipts, IDs, credentials and personal paths private.
 
 Released under the [MIT License](LICENSE).

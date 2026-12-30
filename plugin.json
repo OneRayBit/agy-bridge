@@ -13,8 +13,8 @@
     "Check whether a session belongs to the project I specify. Ask me for its ID first.",
     "核对指定项目下的会话归属，先不要发送消息。"
   ],
-  "homepage": "https://github.com/raywang5800/agy-bridge#readme",
-  "repository": "https://github.com/raywang5800/agy-bridge",
+  "homepage": "https://github.com/RayMoonCue/agy-bridge#readme",
+  "repository": "https://github.com/RayMoonCue/agy-bridge",
   "keywords": [
     "macos",
     "cli",
